@@ -741,6 +741,59 @@ _CONFIGS = [
         ema_decay=None,
     ),
     TrainConfig(
+        name="pi05_piper_gluestick_lora",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            action_horizon=32,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=LeRobotAlohaDataConfig(
+            repo_id="Corazon123456/glue_stick_handover_50_v1",
+            base_config=DataConfig(prompt_from_task=True),
+            # Piper values are already in the native dataset/control space.
+            # In particular, never apply Trossen gripper geometry to Piper.
+            adapt_to_pi=False,
+            use_delta_joint_actions=False,
+            repack_transforms=_transforms.Group(
+                inputs=[
+                    _transforms.RepackTransform(
+                        {
+                            "images": {
+                                "cam_high": "observation.images.cam_high",
+                                "cam_left_wrist": "observation.images.cam_left_wrist",
+                                "cam_right_wrist": "observation.images.cam_right_wrist",
+                            },
+                            "state": "observation.state",
+                            "actions": "action",
+                            "prompt": "prompt",
+                        }
+                    )
+                ]
+            ),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        freeze_filter=pi0_config.Pi0Config(
+            pi05=True,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        ema_decay=None,
+        batch_size=16,
+        num_workers=2,
+        num_train_steps=30_000,
+        save_interval=1000,
+        assets_base_dir="./assets",
+        checkpoint_base_dir="./checkpoints",
+        wandb_enabled=False,
+        policy_metadata={
+            "robot_type": "piper_bimanual",
+            "fps": 30,
+            "action_order": "left_6_joints,left_gripper,right_6_joints,right_gripper",
+            "action_space": "absolute_native_piper",
+        },
+    ),
+    TrainConfig(
         name="pi05_libero",
         model=pi0_config.Pi0Config(pi05=True, action_horizon=10, discrete_state_input=False),
         data=LeRobotLiberoDataConfig(

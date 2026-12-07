@@ -1,323 +1,238 @@
-# openpi
+# π0.5 for Piper：双臂机械臂适配
 
-openpi holds open-source models and packages for robotics, published by the [Physical Intelligence team](https://www.physicalintelligence.company/).
+源码：[CORAZON1823/pi05-piper](https://github.com/CORAZON1823/pi05-piper) · 数据集：[Corazon123456/glue_stick_handover_50_v1](https://huggingface.co/datasets/Corazon123456/glue_stick_handover_50_v1)
 
-Currently, this repo contains three types of models:
-- the [π₀ model](https://www.physicalintelligence.company/blog/pi0), a flow-based vision-language-action model (VLA).
-- the [π₀-FAST model](https://www.physicalintelligence.company/research/fast), an autoregressive VLA, based on the FAST action tokenizer.
-- the [π₀.₅ model](https://www.physicalintelligence.company/blog/pi05), an upgraded version of π₀ with better open-world generalization trained with [knowledge insulation](https://www.physicalintelligence.company/research/knowledge_insulation). Note that, in this repository, we currently only support the flow matching head for both $\pi_{0.5}$ training and inference.
+基于 [Physical Intelligence OpenPI](https://github.com/Physical-Intelligence/openpi) 的Piper双臂适配。
+提供Piper数据配置、LoRA训练命令和ROS实机部署（同步/RTC）。
+上游固定版本：`215abfb217dbac7d5f1273282331b9b1866c0479`。
+[官方原始说明](README_UPSTREAM.md) · [数据准备](#数据准备) · [任务与实验报告](docs/glue_stick_handover.md)
 
-For all models, we provide _base model_ checkpoints, pre-trained on 10k+ hours of robot data, and examples for using them out of the box or fine-tuning them to your own datasets.
+## 包含什么
 
-This is an experiment: $\pi_0$ was developed for our own robots, which differ from the widely used platforms such as [ALOHA](https://tonyzhaozh.github.io/aloha/) and [DROID](https://droid-dataset.github.io/), and though we are optimistic that researchers and practitioners will be able to run creative new experiments adapting $\pi_0$ to their own platforms, we do not expect every such attempt to be successful. All this is to say: $\pi_0$ may or may not work for you, but you are welcome to try it and see!
+- 官方模型、LoRA和训练实现。
+- 一个Piper训练配置：`pi05_piper_gluestick_lora`。
+- ROS观察/控制接口、普通同步推理和推理时RTC。
+- Hugging Face胶棒数据集的LeRobot v2.1训练配置。
+- RTC算法和模拟通信的自动化回归测试。
 
-## Updates
+## 胶棒交接实验
 
-- [Sept 2025] We released PyTorch support in openpi.
-- [Sept 2025] We released pi05, an upgraded version of pi0 with better open-world generalization.
-- [Sept 2025]: We have added an [improved idle filter](examples/droid/README_train.md#data-filtering) for DROID training.
-- [Jun 2025]: We have added [instructions](examples/droid/README_train.md) for using `openpi` to train VLAs on the full [DROID dataset](https://droid-dataset.github.io/). This is an approximate open-source implementation of the training pipeline used to train pi0-FAST-DROID. 
+任务为左臂抓取胶棒、交给右臂，再由右臂放回桌面。以释放、撤离后胶棒直立作为任务成功标准，
+完成释放后倾倒记为部分完成。普通推理与RTC各10次的设置、逐次结果和统计见[任务与实验报告](docs/glue_stick_handover.md)。
 
+[观看π0.5双臂胶棒交接演示](media/videos/pi05_glue_stick_handover.mp4)（约41秒）。
 
-## Requirements
+## 数据与机器人约定
 
-To run the models in this repository, you will need an NVIDIA GPU with at least the following specifications. These estimations assume a single GPU, but you can also use multiple GPUs with model parallelism to reduce per-GPU memory requirements by configuring `fsdp_devices` in the training config. Please also note that the current training script does not yet support multi-node training.
+| 项目 | 本适配 |
+|---|---|
+| 相机 | 前视、左腕、右腕RGB；ROS输入640×480 rgb8 |
+| 状态/动作 | 左6关节+左夹爪+右6关节+右夹爪，共14维 |
+| 数值 | 原生绝对关节目标（弧度）、夹爪开度（米） |
+| 预测长度 | 32步 |
+| 部署目标频率 | 30Hz |
+| 同步重规划 | 默认每16个动作点 |
+| RTC重规划 | 最少16个控制步后发起下一次预测，按实际延迟对齐 |
+| 数据集 | 50条×750帧，37,500帧；图像224×224无损PNG嵌入Parquet |
 
-| Mode               | Memory Required | Example GPU        |
-| ------------------ | --------------- | ------------------ |
-| Inference          | > 8 GB          | RTX 4090           |
-| Fine-Tuning (LoRA) | > 22.5 GB       | RTX 4090           |
-| Fine-Tuning (Full) | > 70 GB         | A100 (80GB) / H100 |
+数据位于同级项目 `glue-stick-handover-dataset/lerobot/Corazon123456/glue_stick_handover_50_v1/`，约4.76GiB。
+全部50条用于训练。校验清单位于数据集项目的 `lerobot_manifest.json`。
 
-The repo has been tested with Ubuntu 22.04, we do not currently support other operating systems.
+任务文本：
 
-## Installation
+> Pick up the glue stick with the left gripper, hand it over to the right gripper, and place it back on the table.
 
-When cloning this repo, make sure to update submodules:
+## 数据准备
 
-```bash
-git clone --recurse-submodules git@github.com:Physical-Intelligence/openpi.git
+源码、说明和演示视频发布到GitHub。胶棒交接数据集发布到Hugging Face Dataset仓库，
+包含供ACT使用的HDF5和供π0.5使用的LeRobot两种格式。
+将三个项目放在同一级目录：
 
-# Or if you already cloned the repo:
-git submodule update --init --recursive
+```text
+workspace/
+├── ACT-piper/
+├── pi05-piper/
+└── glue-stick-handover-dataset/
+    ├── hdf5/glue_handover/
+    └── lerobot/Corazon123456/glue_stick_handover_50_v1/
 ```
 
-We use [uv](https://docs.astral.sh/uv/) to manage Python dependencies. See the [uv installation instructions](https://docs.astral.sh/uv/getting-started/installation/) to set it up. Once uv is installed, run the following to set up the environment:
+`source examples/piper/env.sh` 默认从同级数据集项目的 `lerobot/` 读取数据。自定义路径时：
 
 ```bash
+export PIPER_DATA_HOME=/path/to/glue-stick-handover-dataset/lerobot
+source examples/piper/env.sh
+```
+
+Hugging Face上的LeRobot文件放在数据集仓库根目录 `data/`、`meta/`。
+安装下面的模型环境后，在pi05-piper根目录下载到本地默认位置：
+
+```bash
+source examples/piper/env.sh
+piper_dataset_repo=Corazon123456/glue_stick_handover_50_v1
+uv run huggingface-cli download "$piper_dataset_repo" --repo-type dataset \
+  --include "data/**" "meta/**" \
+  --local-dir "$HF_LEROBOT_HOME/Corazon123456/glue_stick_handover_50_v1"
+```
+
+数据集发布地址：[Corazon123456/glue_stick_handover_50_v1](https://huggingface.co/datasets/Corazon123456/glue_stick_handover_50_v1)。
+
+## 已训练模型
+
+胶棒模型权重通过Hugging Face Model仓库单独发布。推理包包含：
+
+```text
+29999/
+├── params/
+└── assets/Corazon123456/glue_stick_handover_50_v1/norm_stats.json
+```
+
+模型发布地址：[Corazon123456/pi05-piper-gluestick](https://huggingface.co/Corazon123456/pi05-piper-gluestick)。安装模型环境后，在pi05-piper根目录运行：
+
+```bash
+piper_model_repo=Corazon123456/pi05-piper-gluestick
+uv run huggingface-cli download "$piper_model_repo" \
+  --local-dir checkpoints/pi05_piper_gluestick_lora/glue_stick_run03_b16_direct/29999
+```
+
+下面的推理命令使用此下载位置。自行训练时，将PIPER_CHECKPOINT设置为自己的训练输出目录。
+
+## 1. 安装模型环境
+
+Linux、CUDA GPU；模型环境沿用上游依赖。机器人侧采用ROS1 Noetic及对应Python环境。
+
+```bash
+git submodule update --init --recursive
 GIT_LFS_SKIP_SMUDGE=1 uv sync
 GIT_LFS_SKIP_SMUDGE=1 uv pip install -e .
+source examples/piper/env.sh
 ```
 
-NOTE: `GIT_LFS_SKIP_SMUDGE=1` is needed to pull LeRobot as a dependency.
+依赖安装详见[官方环境说明](README_UPSTREAM.md)。数据下载与校验方式见独立数据集项目的README。
 
-**Docker**: As an alternative to uv installation, we provide instructions for installing openpi using Docker. If you encounter issues with your system setup, consider using Docker to simplify installation. See [Docker Setup](docs/docker.md) for more details.
+## 2. 直接用官方入口训练
 
-
-
-
-## Model Checkpoints
-
-### Base Models
-We provide multiple base VLA model checkpoints. These checkpoints have been pre-trained on 10k+ hours of robot data, and can be used for fine-tuning.
-
-| Model        | Use Case    | Description                                                                                                 | Checkpoint Path                                |
-| ------------ | ----------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| $\pi_0$      | Fine-Tuning | Base [π₀ model](https://www.physicalintelligence.company/blog/pi0) for fine-tuning                | `gs://openpi-assets/checkpoints/pi0_base`      |
-| $\pi_0$-FAST | Fine-Tuning | Base autoregressive [π₀-FAST model](https://www.physicalintelligence.company/research/fast) for fine-tuning | `gs://openpi-assets/checkpoints/pi0_fast_base` |
-| $\pi_{0.5}$    | Fine-Tuning | Base [π₀.₅ model](https://www.physicalintelligence.company/blog/pi05) for fine-tuning    | `gs://openpi-assets/checkpoints/pi05_base`      |
-
-### Fine-Tuned Models
-We also provide "expert" checkpoints for various robot platforms and tasks. These models are fine-tuned from the base models above and intended to run directly on the target robot. These may or may not work on your particular robot. Since these checkpoints were fine-tuned on relatively small datasets collected with more widely available robots, such as ALOHA and the DROID Franka setup, they might not generalize to your particular setup, though we found some of these, especially the DROID checkpoint, to generalize quite broadly in practice.
-
-| Model                    | Use Case    | Description                                                                                                                                                                                              | Checkpoint Path                                       |
-| ------------------------ | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| $\pi_0$-FAST-DROID       | Inference   | $\pi_0$-FAST model fine-tuned on the [DROID dataset](https://droid-dataset.github.io/): can perform a wide range of simple table-top manipulation tasks 0-shot in new scenes on the DROID robot platform | `gs://openpi-assets/checkpoints/pi0_fast_droid`       |
-| $\pi_0$-DROID            | Fine-Tuning | $\pi_0$ model fine-tuned on the [DROID dataset](https://droid-dataset.github.io/): faster inference than $\pi_0$-FAST-DROID, but may not follow language commands as well                                | `gs://openpi-assets/checkpoints/pi0_droid`            |
-| $\pi_0$-ALOHA-towel      | Inference   | $\pi_0$ model fine-tuned on internal [ALOHA](https://tonyzhaozh.github.io/aloha/) data: can fold diverse towels 0-shot on ALOHA robot platforms                                                          | `gs://openpi-assets/checkpoints/pi0_aloha_towel`      |
-| $\pi_0$-ALOHA-tupperware | Inference   | $\pi_0$ model fine-tuned on internal [ALOHA](https://tonyzhaozh.github.io/aloha/) data: can unpack food from a tupperware container                                                                                                             | `gs://openpi-assets/checkpoints/pi0_aloha_tupperware` |
-| $\pi_0$-ALOHA-pen-uncap  | Inference   | $\pi_0$ model fine-tuned on public [ALOHA](https://dit-policy.github.io/) data: can uncap a pen                                                                                                          | `gs://openpi-assets/checkpoints/pi0_aloha_pen_uncap`  |
-| $\pi_{0.5}$-LIBERO      | Inference   | $\pi_{0.5}$ model fine-tuned for the [LIBERO](https://libero-project.github.io/datasets) benchmark: gets state-of-the-art performance (see [LIBERO README](examples/libero/README.md)) | `gs://openpi-assets/checkpoints/pi05_libero`      |
-| $\pi_{0.5}$-DROID      | Inference / Fine-Tuning | $\pi_{0.5}$ model fine-tuned on the [DROID dataset](https://droid-dataset.github.io/) with [knowledge insulation](https://www.physicalintelligence.company/research/knowledge_insulation): fast inference and good language-following | `gs://openpi-assets/checkpoints/pi05_droid`      |
-
-
-By default, checkpoints are automatically downloaded from `gs://openpi-assets` and are cached in `~/.cache/openpi` when needed. You can overwrite the download path by setting the `OPENPI_DATA_HOME` environment variable.
-
-
-
-
-## Running Inference for a Pre-Trained Model
-
-Our pre-trained model checkpoints can be run with a few lines of code (here our $\pi_0$-FAST-DROID model):
-```python
-from openpi.training import config as _config
-from openpi.policies import policy_config
-from openpi.shared import download
-
-config = _config.get_config("pi05_droid")
-checkpoint_dir = download.maybe_download("gs://openpi-assets/checkpoints/pi05_droid")
-
-# Create a trained policy.
-policy = policy_config.create_trained_policy(config, checkpoint_dir)
-
-# Run inference on a dummy example.
-example = {
-    "observation/exterior_image_1_left": ...,
-    "observation/wrist_image_left": ...,
-    ...
-    "prompt": "pick up the fork"
-}
-action_chunk = policy.infer(example)["actions"]
-```
-You can also test this out in the [example notebook](examples/inference.ipynb).
-
-We provide detailed step-by-step examples for running inference of our pre-trained checkpoints on [DROID](examples/droid/README.md) and [ALOHA](examples/aloha_real/README.md) robots.
-
-**Remote Inference**: We provide [examples and code](docs/remote_inference.md) for running inference of our models **remotely**: the model can run on a different server and stream actions to the robot via a websocket connection. This makes it easy to use more powerful GPUs off-robot and keep robot and policy environments separate.
-
-**Test inference without a robot**: We provide a [script](examples/simple_client/README.md) for testing inference without a robot. This script will generate a random observation and run inference with the model. See [here](examples/simple_client/README.md) for more details.
-
-
-
-
-
-## Fine-Tuning Base Models on Your Own Data
-
-We will fine-tune the $\pi_{0.5}$ model on the [LIBERO dataset](https://libero-project.github.io/datasets) as a running example for how to fine-tune a base model on your own data. We will explain three steps:
-1. Convert your data to a LeRobot dataset (which we use for training)
-2. Defining training configs and running training
-3. Spinning up a policy server and running inference
-
-### 1. Convert your data to a LeRobot dataset
-
-We provide a minimal example script for converting LIBERO data to a LeRobot dataset in [`examples/libero/convert_libero_data_to_lerobot.py`](examples/libero/convert_libero_data_to_lerobot.py). You can easily modify it to convert your own data! You can download the raw LIBERO dataset from [here](https://huggingface.co/datasets/openvla/modified_libero_rlds), and run the script with:
+在仓库根目录运行：
 
 ```bash
-uv run examples/libero/convert_libero_data_to_lerobot.py --data_dir /path/to/your/libero/data
+source examples/piper/env.sh
+uv run scripts/compute_norm_stats.py --config-name pi05_piper_gluestick_lora
+uv run scripts/train.py pi05_piper_gluestick_lora \
+  --exp-name piper_gluestick_b16 \
+  --batch-size 16 \
+  --num-train-steps 30000
 ```
 
-**Note:** If you just want to fine-tune on LIBERO, you can skip this step, because our LIBERO fine-tuning configs point to a pre-converted LIBERO dataset. This step is merely an example that you can adapt to your own data.
+配置为普通LoRA，沿用官方冻结规则、flow loss及学习率/优化器默认设置，EMA关闭。
+首次训练会下载官方pi05_base初始化权重。
 
-### 2. Defining training configs and running training
-
-To fine-tune a base model on your own data, you need to define configs for data processing and training. We provide example configs with detailed comments for LIBERO below, which you can modify for your own dataset:
-
-- [`LiberoInputs` and `LiberoOutputs`](src/openpi/policies/libero_policy.py): Defines the data mapping from the LIBERO environment to the model and vice versa. Will be used for both, training and inference.
-- [`LeRobotLiberoDataConfig`](src/openpi/training/config.py): Defines how to process raw LIBERO data from LeRobot dataset for training.
-- [`TrainConfig`](src/openpi/training/config.py): Defines fine-tuning hyperparameters, data config, and weight loader.
-
-We provide example fine-tuning configs for [π₀](src/openpi/training/config.py), [π₀-FAST](src/openpi/training/config.py), and [π₀.₅](src/openpi/training/config.py) on LIBERO data.
-
-Before we can run training, we need to compute the normalization statistics for the training data. Run the script below with the name of your training config:
+训练中断后，在同一训练命令末尾加 `--resume`：
 
 ```bash
-uv run scripts/compute_norm_stats.py --config-name pi05_libero
+uv run scripts/train.py pi05_piper_gluestick_lora \
+  --exp-name piper_gluestick_b16 \
+  --batch-size 16 \
+  --num-train-steps 30000 \
+  --resume
 ```
 
-Now we can kick off training with the following command (the `--overwrite` flag is used to overwrite existing checkpoints if you rerun fine-tuning with the same config):
+断点恢复使用官方实现。归一化统计在 `assets/pi05_piper_gluestick_lora/`，
+checkpoint在 `checkpoints/pi05_piper_gluestick_lora/piper_gluestick_b16/`。
+默认从数据集任务字段读取文本；要适配别的Piper任务，应更新repo_id/数据和任务描述。
+
+## 3. 准备Piper硬件与ROS
+
+先配置CAN并启动Piper机械臂驱动和相机驱动。
+机械臂驱动使用自主控制模式`mode=1`接收下面的两个目标话题。
+启动推理前，先结束录制用的`mode=0`遥操节点和其他控制指令发布程序。
+
+| 接口 | 话题 | 类型/要求 |
+|---|---|---|
+| 前视 | /camera_f/color/image_raw | sensor_msgs/Image，640×480 rgb8 |
+| 左腕 | /camera_l/color/image_raw | 同上 |
+| 右腕 | /camera_r/color/image_raw | 同上 |
+| 左从臂反馈 | /puppet/joint_left | sensor_msgs/JointState，7个position |
+| 右从臂反馈 | /puppet/joint_right | 同上 |
+| 左目标 | /master/joint_left | sensor_msgs/JointState，左6关节+夹爪 |
+| 右目标 | /master/joint_right | 同上 |
+
+启动好硬件驱动和相机，按设备自己的回位工具回到示范起点，摆好物体。
+告诉启动脚本使用哪套ROS环境。例如：
 
 ```bash
-XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/train.py pi05_libero --exp-name=my_experiment --overwrite
+export PIPER_ROS_SETUP=/path/to/your/catkin_ws/devel/setup.bash
+export PIPER_ROS_PYTHON=/usr/bin/python3
 ```
 
-The command will log training progress to the console and save checkpoints to the `checkpoints` directory. You can also monitor training progress on the Weights & Biases dashboard. For maximally using the GPU memory, set `XLA_PYTHON_CLIENT_MEM_FRACTION=0.9` before running training -- this enables JAX to use up to 90% of the GPU memory (vs. the default of 75%).
+该setup应包含rospy、cv_bridge及机器人消息定义所需路径。
+若用Conda运行ROS，PIPER_ROS_PYTHON应指定那套兼容ROS的Python绝对路径。
+模型客户端自动使用本仓库.venv，与ROS环境分离。
+ros_sensors.py当前要求相机和关节数据新鲜且同步，并检查目标话题的发布者和mode=1订阅者。
+使用其他Piper驱动时，按其参数命名调整ros_sensors.py中的模式检查。
 
-**Note:** We provide functionality for *reloading* normalization statistics for state / action normalization from pre-training. This can be beneficial if you are fine-tuning to a new task on a robot that was part of our pre-training mixture. For more details on how to reload normalization statistics, see the [norm_stats.md](docs/norm_stats.md) file.
+## 4. 普通同步推理
 
-### 3. Spinning up a policy server and running inference
-
-Once training is complete, we can run inference by spinning up a policy server and then querying it from a LIBERO evaluation script. Launching a model server is easy (we use the checkpoint for iteration 20,000 for this example, modify as needed):
+模型终端，先配置自己的已训练权重：
 
 ```bash
-uv run scripts/serve_policy.py policy:checkpoint --policy.config=pi05_libero --policy.dir=checkpoints/pi05_libero/my_experiment/20000
+source examples/piper/env.sh
+export PIPER_CHECKPOINT="$PWD/checkpoints/pi05_piper_gluestick_lora/glue_stick_run03_b16_direct/29999"
+uv run scripts/serve_policy.py --port=8000 \
+  policy:checkpoint \
+  --policy.config=pi05_piper_gluestick_lora \
+  --policy.dir="$PIPER_CHECKPOINT"
 ```
 
-This will spin up a server that listens on port 8000 and waits for observations to be sent to it. We can then run an evaluation script (or robot runtime) that queries the server.
-
-For running the LIBERO eval in particular, we provide (and recommend using) a Dockerized workflow that handles both the policy server and the evaluation script together. See the [LIBERO README](examples/libero/README.md) for more details.
-
-If you want to embed a policy server call in your own robot runtime, we have a minimal example of how to do so in the [remote inference docs](docs/remote_inference.md).
-
-
-
-### More Examples
-
-We provide more examples for how to fine-tune and run inference with our models on the ALOHA platform in the following READMEs:
-- [ALOHA Simulator](examples/aloha_sim)
-- [ALOHA Real](examples/aloha_real)
-- [UR5](examples/ur5)
-
-## PyTorch Support
-
-openpi now provides PyTorch implementations of π₀ and π₀.₅ models alongside the original JAX versions! The PyTorch implementation has been validated on the LIBERO benchmark (both inference and finetuning). A few features are currently not supported (this may change in the future):
-
-- The π₀-FAST model
-- Mixed precision training
-- FSDP (fully-sharded data parallelism) training
-- LoRA (low-rank adaptation) training
-- EMA (exponential moving average) weights during training
-
-### Setup
-1. Make sure that you have the latest version of all dependencies installed: `uv sync`
-
-2. Double check that you have transformers 4.53.2 installed: `uv pip show transformers`
-
-3. Apply the transformers library patches:
-   ```bash
-   cp -r ./src/openpi/models_pytorch/transformers_replace/* .venv/lib/python3.11/site-packages/transformers/
-   ```
-
-This overwrites several files in the transformers library with necessary model changes: 1) supporting AdaRMS, 2) correctly controlling the precision of activations, and 3) allowing the KV cache to be used without being updated.
-
-**WARNING**: With the default uv link mode (hardlink), this will permanently affect the transformers library in your uv cache, meaning the changes will survive reinstallations of transformers and could even propagate to other projects that use transformers. To fully undo this operation, you must run `uv cache clean transformers`.
-
-### Converting JAX Models to PyTorch
-
-To convert a JAX model checkpoint to PyTorch format:
+操作终端（同样在仓库根目录，并配置ROS环境）：
 
 ```bash
-uv run examples/convert_jax_model_to_pytorch.py \
-    --checkpoint_dir /path/to/jax/checkpoint \
-    --config_name <config name> \
-    --output_path /path/to/converted/pytorch/checkpoint
+bash examples/piper/infer.sh --execute --steps 0 --chunk-steps 16
 ```
 
-### Running Inference with PyTorch
+此命令会控制机械臂，持续执行至Ctrl+C。
+`--prompt '任务文本'`可显式指定送给模型的指令；更换任务通常还需配套数据/模型。
 
-The PyTorch implementation uses the same API as the JAX version - you only need to change the checkpoint path to point to the converted PyTorch model:
+## 5. RTC推理
 
-```python
-from openpi.training import config as _config
-from openpi.policies import policy_config
-from openpi.shared import download
-
-config = _config.get_config("pi05_droid")
-checkpoint_dir = "/path/to/converted/pytorch/checkpoint"
-
-# Create a trained policy (automatically detects PyTorch format)
-policy = policy_config.create_trained_policy(config, checkpoint_dir)
-
-# Run inference (same API as JAX)
-action_chunk = policy.infer(example)["actions"]
-```
-
-### Policy Server with PyTorch
-
-The policy server works identically with PyTorch models - just point to the converted checkpoint directory:
+停止普通模型服务和执行客户端，使用同一checkpoint启动RTC服务：
 
 ```bash
-uv run scripts/serve_policy.py policy:checkpoint \
-    --policy.config=pi05_droid \
-    --policy.dir=/path/to/converted/pytorch/checkpoint
+source examples/piper/env.sh
+export PIPER_CHECKPOINT="$PWD/checkpoints/pi05_piper_gluestick_lora/glue_stick_run03_b16_direct/29999"
+uv run examples/piper/serve_rtc.py --checkpoint "$PIPER_CHECKPOINT"
 ```
 
-### Finetuning with PyTorch
-
-To finetune a model in PyTorch:
-
-1. Convert the JAX base model to PyTorch format:
-   ```bash
-   uv run examples/convert_jax_model_to_pytorch.py \
-       --config_name <config name> \
-       --checkpoint_dir /path/to/jax/base/model \
-       --output_path /path/to/pytorch/base/model
-   ```
-
-2. Specify the converted PyTorch model path in your config using `pytorch_weight_path`
-
-3. Launch training using one of these modes:
+服务从独立数据集项目的LeRobot数据读取首条观察预热；`--warmup-dataset`可指定具体数据集目录。
+等待RTC READY与server listening后，在操作终端启动：
 
 ```bash
-# Single GPU training:
-uv run scripts/train_pytorch.py <config_name> --exp_name <run_name> --save_interval <interval>
-
-# Example:
-uv run scripts/train_pytorch.py debug --exp_name pytorch_test
-uv run scripts/train_pytorch.py debug --exp_name pytorch_test --resume  # Resume from latest checkpoint
-
-# Multi-GPU training (single node):
-uv run torchrun --standalone --nnodes=1 --nproc_per_node=<num_gpus> scripts/train_pytorch.py <config_name> --exp_name <run_name>
-
-# Example:
-uv run torchrun --standalone --nnodes=1 --nproc_per_node=2 scripts/train_pytorch.py pi0_aloha_sim --exp_name pytorch_ddp_test
-uv run torchrun --standalone --nnodes=1 --nproc_per_node=2 scripts/train_pytorch.py pi0_aloha_sim --exp_name pytorch_ddp_test --resume
-
-# Multi-Node Training:
-uv run torchrun \
-    --nnodes=<num_nodes> \
-    --nproc_per_node=<gpus_per_node> \
-    --node_rank=<rank_of_node> \
-    --master_addr=<master_ip> \
-    --master_port=<port> \
-    scripts/train_pytorch.py <config_name> --exp_name=<run_name> --save_interval <interval>
+bash examples/piper/infer_rtc.sh --execute --steps 0 --min-execute-steps 16
 ```
 
-### Precision Settings
+RTC在独立线程继续发布旧队列动作，在模型采样中使用VJP引导和指数软掩码，并按已执行控制步对齐新计划。
+RTC复用同一份训练权重。
+[RTC论文](https://arxiv.org/abs/2506.07339)。
 
-JAX and PyTorch implementations handle precision as follows:
+同步与RTC入口均自动启动通信桥，Ctrl+C退出后清理桥。
+运行记录存入 `runs/piper/sync/<时间>/` 或 `runs/piper/rtc/<时间>/`，可用PIPER_RUNS修改位置。
 
-**JAX:**
-1. Inference: most weights and computations in bfloat16, with a few computations in float32 for stability
-2. Training: defaults to mixed precision: weights and gradients in float32, (most) activations and computations in bfloat16. You can change to full float32 training by setting `dtype` to float32 in the config.
+## 代码结构
 
-**PyTorch:**
-1. Inference: matches JAX -- most weights and computations in bfloat16, with a few weights converted to float32 for stability
-2. Training: supports either full bfloat16 (default) or full float32. You can change it by setting `pytorch_training_precision` in the config. bfloat16 uses less memory but exhibits higher losses compared to float32. Mixed precision is not yet supported.
+- **ros_sensors.py**：Piper话题与14维动作接口。
+- **ros_observations.py**：ROS环境中的通信桥，读图像/反馈并发布客户端送来的目标。
+- **execute.py**：模型客户端，读取实时观察、请求预测、执行选定长度的动作。
+- **infer.sh**：启动桥和客户端，处理环境隔离及退出清理。
+- **rtc_math.py / rtc_policy.py**：RTC引导采样实现。
+- **rtc_queue.py / ros_rtc.py / execute_rtc.py**：RTC动作队列、持续控制与异步预测衔接。
 
-With torch.compile, inference speed is comparable between JAX and PyTorch.
+## 自动化测试
 
-## Troubleshooting
+```bash
+JAX_PLATFORMS=cpu uv run examples/piper/test_rtc.py
+```
 
-We will collect common issues and their solutions here. If you encounter an issue, please check here first. If you can't find a solution, please file an issue on the repo (see [here](CONTRIBUTING.md) for guidelines).
+测试使用小型模拟模型和模拟传感器，检查RTC采样、动作队列和通信流程。
 
-| Issue                                     | Resolution                                                                                                                                                                                   |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `uv sync` fails with dependency conflicts | Try removing the virtual environment directory (`rm -rf .venv`) and running `uv sync` again. If issues persist, check that you have the latest version of `uv` installed (`uv self update`). |
-| Training runs out of GPU memory           | Make sure you set `XLA_PYTHON_CLIENT_MEM_FRACTION=0.9` (or higher) before running training to allow JAX to use more GPU memory. You can also use `--fsdp-devices <n>` where `<n>` is your number of GPUs, to enable [fully-sharded data parallelism](https://engineering.fb.com/2021/07/15/open-source/fsdp/), which reduces memory usage in exchange for slower training (the amount of slowdown depends on your particular setup). If you are still running out of memory, you may want to consider disabling EMA.        |
-| Policy server connection errors           | Check that the server is running and listening on the expected port. Verify network connectivity and firewall settings between client and server.                                            |
-| Missing norm stats error when training    | Run `scripts/compute_norm_stats.py` with your config name before starting training.                                                                                                          |
-| Dataset download fails                    | Check your internet connection. For HuggingFace datasets, ensure you're logged in (`huggingface-cli login`).                                                                                 |
-| CUDA/GPU errors                           | Verify NVIDIA drivers are installed correctly. For Docker, ensure nvidia-container-toolkit is installed. Check GPU compatibility. You do NOT need CUDA libraries installed at a system level --- they will be installed via uv. You may even want to try *uninstalling* system CUDA libraries if you run into CUDA issues, since system libraries can sometimes cause conflicts. |
-| Import errors when running examples       | Make sure you've installed all dependencies with `uv sync`. Some examples may have additional requirements listed in their READMEs.                    |
-| Action dimensions mismatch                | Verify your data processing transforms match the expected input/output dimensions of your robot. Check the action space definitions in your policy classes.                                  |
-| Diverging training loss                            | Check the `q01`, `q99`, and `std` values in `norm_stats.json` for your dataset. Certain dimensions that are rarely used can end up with very small `q01`, `q99`, or `std` values, leading to huge states and actions after normalization. You can manually adjust the norm stats as a workaround. |
+## 许可证
+
+上游源码许可证见[LICENSE](LICENSE)和[LICENSE_GEMMA.txt](LICENSE_GEMMA.txt)。
